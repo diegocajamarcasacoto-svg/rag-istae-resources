@@ -7,7 +7,8 @@ Incluye:
 - ``models/multilingual-e5-base/`` (embeddings de consulta);
 - ``models/bge-reranker-base/`` sin ``onnx/`` ni ``pytorch_model.bin`` (copias
   del mismo modelo en otro formato; se usa ``model.safetensors``);
-- ``vector_store/qdrant/`` (colección ``istae_chunks_e5_base``, sin ``.lock``);
+- ``vector_store/qdrant/`` (todas sus colecciones: ``istae_chunks_e5_base`` para LB-1 y, si existe,
+  ``istae_chunks_e5_v2`` para LB-2; sin ``.lock``);
 - ``outputs/units.jsonl`` (índice chunk → artículo);
 - ``catalog/catalogo_normativo.json`` (rangos y relaciones entre normas).
 
@@ -37,7 +38,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = ROOT / "config" / "resources.local.json"
-COLLECTION = "istae_chunks_e5_base"
+COLLECTION = "istae_chunks_e5_base"  # colección de LB-1 (la que usa el servicio por defecto)
 BUNDLE_VERSION = "LB1"
 
 # (ruta relativa en storage, nombres excluidos en cualquier nivel)
@@ -52,7 +53,7 @@ CHUNK = 1 << 20
 
 LEEME = """Paquete de datos de rag-istae-query (versión {version}, {created})
 
-Contenido: modelos E5 y bge-reranker-base, índice Qdrant ({collection}),
+Contenido: modelos E5 y bge-reranker-base, índice Qdrant (colecciones: {collections}),
 units.jsonl y catalogo_normativo.json. MANIFEST.json lista el sha256 de cada archivo.
 
 Descomprima de modo que exista C:\\RAG-ISTAE\\storage\\ (o la ruta que indique en
@@ -92,6 +93,12 @@ def ensure_qdrant_free(qdrant_dir: Path) -> None:
             raise SystemExit(
                 "Qdrant está en uso por otro proceso. Detenga el servicio /retrieve y los scripts de consulta."
             ) from None
+
+
+def qdrant_collections(storage: Path) -> list[str]:
+    """Colecciones presentes en el Qdrant local (carpetas de ``vector_store/qdrant/collection``)."""
+    folder = storage / "vector_store" / "qdrant" / "collection"
+    return sorted(p.name for p in folder.iterdir() if p.is_dir()) if folder.is_dir() else []
 
 
 def files_to_copy(storage: Path) -> list[Path]:
@@ -149,6 +156,10 @@ def main() -> None:
         shutil.rmtree(out_storage)
     ensure_qdrant_free(storage / "vector_store" / "qdrant")
 
+    collections = qdrant_collections(storage)
+    if COLLECTION not in collections:
+        raise SystemExit(f"Falta la colección {COLLECTION} (LB-1) en vector_store/qdrant.")
+    print(f"Colecciones Qdrant: {', '.join(collections)}")
     files = files_to_copy(storage)
     total = sum(path.stat().st_size for path in files)
     print(f"Copiando {len(files)} archivos ({total / 1e9:.2f} GB) a {out_storage}")
@@ -174,6 +185,7 @@ def main() -> None:
         "version": args.version,
         "created": created,
         "collection": COLLECTION,
+        "collections": collections,
         "index_version": {
             "collection": COLLECTION,
             "units_sha256": by_path["outputs/units.jsonl"],
@@ -184,7 +196,7 @@ def main() -> None:
     }
     (out_storage / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     (out_storage / "LEEME.txt").write_text(
-        LEEME.format(version=args.version, created=created, collection=COLLECTION,
+        LEEME.format(version=args.version, created=created, collections=", ".join(collections),
                      units_sha256=manifest["index_version"]["units_sha256"],
                      catalog_sha256=manifest["index_version"]["catalog_sha256"]),
         encoding="utf-8",
